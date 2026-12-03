@@ -1,7 +1,6 @@
 # ssh-vanity-mldsa44-ed25519
 
-Generates OpenSSH `ssh-mldsa44-ed25519` keys whose SHA256 fingerprint
-matches a pattern. The keys need OpenSSH 10.6 or later.
+Generates vanity mldsa44-ed25519 ssh keys.
 
 ## Install
 
@@ -21,9 +20,8 @@ searching with 12 workers, ~3.28e+04 attempts expected
 512 SHA256:HUbI1kSh8+csryfJHqxP1e/ROMCqFK6gihlpNDRRrCY hub@host (MLDSA44-ED25519)
 ```
 
-Patterns match as `prefix`, `suffix` or `substring` (the default), and `-i`
-ignores case. The key is written without a passphrase. Add one with
-`ssh-keygen -p -f PATH`. All flags are in [USAGE.txt](USAGE.txt).
+The key is written without a passphrase. Add one with
+`ssh-keygen -p -f PATH`. For all flags, check [USAGE.txt](USAGE.txt).
 
 ## How it works
 
