@@ -25,8 +25,6 @@ The key is written without a passphrase. Add one with
 
 ## How it works
 
-The composite key is an ML-DSA-44 key followed by an Ed25519 key. The
-tool generates the ML-DSA-44 half once and then tries Ed25519 seeds only,
-so an attempt costs one Ed25519 keygen plus one SHA256 over the last
-blob bytes. That is about 66k attempts/s per core. Each pattern char
-multiplies the expected work by 64 (32 for a letter with `-i`).
+The tool creates the ML-DSA-44 half of the key once and only retries the
+Ed25519 half, at about 66k attempts/s per core. Each pattern char makes
+the search 64 times longer (32 for a letter with `-i`).
