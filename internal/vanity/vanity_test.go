@@ -93,7 +93,8 @@ func TestExpectedAttempts(t *testing.T) {
 		{"a1", Prefix, true, 32 * 64},
 		{"xA", Suffix, false, 64 * 16},
 		{"xa", Suffix, true, 32 * 16},
-		{"ab", Substring, false, 64 * 64 / 41.0},
+		{"ab", Substring, false, 1 / -math.Expm1(41*math.Log1p(-1.0/(64*64)))},
+		{"A", Substring, true, 1 / (1 - math.Pow(1-2.0/64, 42)*(1-1.0/16))},
 	}
 	for _, tt := range tests {
 		p, err := NewPattern(tt.text, tt.mode, tt.fold)

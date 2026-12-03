@@ -5,6 +5,7 @@ package vanity
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"strings"
 )
 
@@ -137,11 +138,11 @@ func (p *Pattern) Match(fp []byte) bool {
 	}
 }
 
-// ExpectedAttempts estimates the mean number of keys to try. It sums the
-// match probability over all positions and ignores overlaps, which is
-// accurate when matches are rare.
+// ExpectedAttempts estimates the mean number of keys to try. It treats the
+// positions as independent, which is close when matches are rare and never
+// gives a match probability above 1.
 func (p *Pattern) ExpectedAttempts() float64 {
-	var total float64
+	var logMiss float64 // log P(no position matches)
 	for _, pos := range p.positions {
 		prob := 1.0
 		for i, c := range p.text {
@@ -158,9 +159,10 @@ func (p *Pattern) ExpectedAttempts() float64 {
 				prob *= choices / 64
 			}
 		}
-		total += prob
+		logMiss += math.Log1p(-prob)
 	}
-	return 1 / total
+	// log1p/expm1 keep precision when probabilities are tiny
+	return 1 / -math.Expm1(logMiss)
 }
 
 func isLetter(c byte) bool { return toLower(c) != toUpper(c) }
