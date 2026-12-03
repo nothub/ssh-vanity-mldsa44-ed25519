@@ -1,0 +1,53 @@
+name: '🚀'
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: 'go.mod'
+          check-latest: true
+          cache: true
+
+      - run: go vet ./...
+      - run: go test -race ./...
+
+      - name: build
+        run: |
+          set -eu
+          mkdir dist
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            ext=""
+            if [ "$os" = windows ]; then ext=".exe"; fi
+            GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 \
+              go build -trimpath -ldflags '-s -w' \
+              -o "dist/ssh-vanity-mldsa44-ed25519-${os}-${arch}${ext}" .
+          done
+          cd dist && sha256sum -- * > SHA256SUMS
+
+      # go build stamps the version from the checked-out tag; a mismatch
+      # means the tag is not semver or the tree is dirty.
+      - name: check version
+        run: |
+          got="$(dist/ssh-vanity-mldsa44-ed25519-linux-amd64 version)"
+          test "$got" = "$GITHUB_REF_NAME" || { echo "version is $got, want $GITHUB_REF_NAME"; exit 1; }
+
+      - name: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/*
