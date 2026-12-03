@@ -134,11 +134,11 @@ func generate(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	if err != nil {
 		return usageError{err}
 	}
-	for _, p := range []string{path, path + ".pub"} {
-		if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("%s already exists, pick another path with --file", p)
-		}
+	files, err := createKeyFiles(path)
+	if err != nil {
+		return err
 	}
+	defer files.discard()
 
 	mldsaSeed := make([]byte, sshkey.SeedSize)
 	rand.Read(mldsaSeed)
@@ -173,10 +173,7 @@ func generate(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	}
 	edPK := ed25519.NewKeyFromSeed(edSeed).Public().(ed25519.PublicKey)
 	blob := sshkey.PublicBlob(mldsaPK, edPK)
-	if err := writeNew(path, priv, 0o600); err != nil {
-		return err
-	}
-	if err := writeNew(path+".pub", sshkey.AuthorizedKey(blob, comment), 0o644); err != nil {
+	if err := files.write(priv, sshkey.AuthorizedKey(blob, comment)); err != nil {
 		return err
 	}
 
@@ -204,20 +201,65 @@ func progress(w io.Writer, attempts *atomic.Uint64, start time.Time, expected fl
 	}
 }
 
-// writeNew fails if path exists, so a found key never replaces another.
-func writeNew(path string, data []byte, perm os.FileMode) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+// keyFiles holds both output files from before the search until the key
+// is written, so a bad path fails before hours of work instead of after.
+type keyFiles struct {
+	priv, pub *os.File
+	written   bool
+}
+
+// createKeyFiles creates both files with O_EXCL, which refuses existing
+// files and symlinks, even dangling ones.
+func createKeyFiles(path string) (*keyFiles, error) {
+	priv, err := createExcl(path, 0o600)
 	if err != nil {
-		return fmt.Errorf("writing key: %w", err)
+		return nil, err
 	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return fmt.Errorf("writing %s: %w", path, err)
+	pub, err := createExcl(path+".pub", 0o644)
+	if err != nil {
+		priv.Close()
+		os.Remove(path)
+		return nil, err
 	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("writing %s: %w", path, err)
+	return &keyFiles{priv: priv, pub: pub}, nil
+}
+
+func createExcl(path string, perm os.FileMode) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if errors.Is(err, fs.ErrExist) {
+		return nil, fmt.Errorf("%s already exists, pick another path with --file", path)
 	}
+	if err != nil {
+		return nil, fmt.Errorf("creating key file: %w", err)
+	}
+	return f, nil
+}
+
+func (k *keyFiles) write(priv, pub []byte) error {
+	for _, w := range []struct {
+		f    *os.File
+		data []byte
+	}{{k.priv, priv}, {k.pub, pub}} {
+		if _, err := w.f.Write(w.data); err != nil {
+			return fmt.Errorf("writing key: %w", err)
+		}
+		if err := w.f.Close(); err != nil {
+			return fmt.Errorf("writing key: %w", err)
+		}
+	}
+	k.written = true
 	return nil
+}
+
+// discard removes both files unless write succeeded.
+func (k *keyFiles) discard() {
+	if k.written {
+		return
+	}
+	for _, f := range []*os.File{k.priv, k.pub} {
+		f.Close()
+		os.Remove(f.Name())
+	}
 }
 
 // defaultComment mirrors ssh-keygen's user@host.
