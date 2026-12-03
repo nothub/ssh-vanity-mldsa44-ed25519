@@ -15,9 +15,11 @@ import (
 	"os/user"
 	"runtime"
 	"runtime/debug"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/nothub/ssh-vanity-mldsa44-ed25519/internal/sshkey"
 	"github.com/nothub/ssh-vanity-mldsa44-ed25519/internal/vanity"
@@ -118,6 +120,11 @@ func generate(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	}
 	if jobs < 1 {
 		return usageError{fmt.Errorf("--jobs %d: want at least 1", jobs)}
+	}
+	// A newline would let the comment smuggle a second key line into
+	// authorized_keys.
+	if strings.IndexFunc(comment, unicode.IsControl) >= 0 {
+		return usageError{fmt.Errorf("--comment %q contains control characters", comment)}
 	}
 	m, err := vanity.ParseMode(mode)
 	if err != nil {
