@@ -1,0 +1,40 @@
+Usage:
+  ssh-vanity-mldsa44-ed25519 [flags] <pattern>
+  ssh-vanity-mldsa44-ed25519 help
+  ssh-vanity-mldsa44-ed25519 version
+
+Generate an OpenSSH ssh-mldsa44-ed25519 key whose SHA256 fingerprint
+matches <pattern>. Using the key needs OpenSSH 10.6 or later.
+
+<pattern> is matched against the 43 chars after "SHA256:" and may only
+contain base64 chars (A-Z a-z 0-9 + /). The last fingerprint char is
+always one of AEIMQUYcgkosw048. Each extra char makes the search 64 times
+longer (32 times for a letter with --ignore-case). The expected number
+of attempts is printed to stderr before the search starts.
+
+Flags:
+  -m, --mode MODE      where the pattern must appear: prefix, suffix or
+                       substring (default substring)
+  -i, --ignore-case    match letters case-insensitively
+  -f, --file PATH      private key path, the public key goes to PATH.pub
+                       (default id_mldsa44_ed25519). Existing files are
+                       never overwritten.
+  -C, --comment TEXT   key comment (default user@host)
+  -j, --jobs N         number of workers (default: number of CPUs)
+  -v, --verbose        print progress to stderr every 5 seconds
+
+The private key is written without a passphrase. Add one afterwards:
+  ssh-keygen -p -f PATH
+
+Output:
+  On success, the fingerprint line in ssh-keygen -l format goes to stdout.
+
+Exit codes:
+  0    key found and written
+  1    runtime error, or SIGTERM
+  2    invalid usage
+  130  interrupted by SIGINT
+
+Examples:
+  ssh-vanity-mldsa44-ed25519 -i hub
+  ssh-vanity-mldsa44-ed25519 -m prefix -f ~/.ssh/id_mldsa44_ed25519 Hub
