@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"math"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -166,4 +167,30 @@ func BenchmarkSearch(b *testing.B) {
 	b.StopTimer()
 	cancel()
 	<-done
+}
+
+func TestGrindCancelMidSearch(t *testing.T) {
+	p, err := NewPattern(strings.Repeat("A", 20), Prefix, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	var attempts atomic.Uint64
+	go func() {
+		for attempts.Load() < 10*batch {
+			runtime.Gosched()
+		}
+		cancel()
+	}()
+	if _, err := Grind(ctx, make([]byte, 1312), p, 12, &attempts); err != context.Canceled {
+		t.Fatalf("Grind = %v, want context.Canceled", err)
+	}
+	// Grind waits for its workers, so the counter must be frozen now.
+	n := attempts.Load()
+	for range 1000 {
+		runtime.Gosched()
+	}
+	if got := attempts.Load(); got != n {
+		t.Errorf("attempts moved from %d to %d after Grind returned", n, got)
+	}
 }

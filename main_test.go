@@ -30,6 +30,65 @@ func TestRejectsControlCharsInComment(t *testing.T) {
 	}
 }
 
+func TestAcceptsUTF8Comment(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "key")
+	if code, _, stderr := runIn(t, "-C", "Jörg Übermut 🔑", "-f", path, "A"); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+}
+
+func TestKeyPermissions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "key")
+	if code, _, stderr := runIn(t, "-f", path, "A"); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	for p, want := range map[string]os.FileMode{path: 0o600, path + ".pub": 0o644} {
+		fi, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// umask can only clear bits, so anything beyond want is a bug
+		if got := fi.Mode().Perm(); got&^want != 0 {
+			t.Errorf("%s: mode %o, want at most %o", filepath.Base(p), got, want)
+		}
+	}
+}
+
+func TestNoOverwrite(t *testing.T) {
+	for _, existing := range []string{"key", "key.pub"} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "key")
+		if err := os.WriteFile(filepath.Join(dir, existing), []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if code, _, _ := runIn(t, "-f", path, "A"); code != 1 {
+			t.Errorf("existing %s: exit %d, want 1", existing, code)
+		}
+		if got, _ := os.ReadFile(filepath.Join(dir, existing)); string(got) != "keep" {
+			t.Errorf("existing %s was modified", existing)
+		}
+		entries, _ := os.ReadDir(dir)
+		if len(entries) != 1 {
+			t.Errorf("existing %s: dir has %d entries, want 1", existing, len(entries))
+		}
+	}
+}
+
+func TestSymlinkNotFollowed(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target")
+	path := filepath.Join(dir, "key")
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := runIn(t, "-f", path, "A"); code != 1 {
+		t.Errorf("exit %d, want 1", code)
+	}
+	if _, err := os.Lstat(target); err == nil {
+		t.Error("write followed the dangling symlink")
+	}
+}
+
 func TestCreateKeyFilesRefusesPubSymlink(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "target")
