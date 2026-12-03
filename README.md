@@ -15,9 +15,9 @@ go install github.com/nothub/ssh-vanity-mldsa44-ed25519@latest
 ## Usage
 
 ```sh
-$ ssh-vanity-mldsa44-ed25519 -i -m prefix -f ~/.ssh/id_mldsa44_ed25519 hub
+$ ssh-vanity-mldsa44-ed25519 -i -m prefix -f ~/.ssh/id_mldsa44_ed25519 foo
 searching with 12 workers, ~3.28e+04 attempts expected
-512 SHA256:HUbI1kSh8+csryfJHqxP1e/ROMCqFK6gihlpNDRRrCY hub@host (MLDSA44-ED25519)
+512 SHA256:fOopm2k04QN1GkJDyM5u9uqA2iW8c3rWxvigfk7c+U4 foo@host (MLDSA44-ED25519)
 ```
 
 The key is written without a passphrase. Add one with
