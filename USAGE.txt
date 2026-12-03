@@ -37,5 +37,5 @@ Exit codes:
   130  interrupted by SIGINT
 
 Examples:
-  ssh-vanity-mldsa44-ed25519 -i hub
-  ssh-vanity-mldsa44-ed25519 -m prefix -f ~/.ssh/id_mldsa44_ed25519 Hub
+  ssh-vanity-mldsa44-ed25519 -i foo
+  ssh-vanity-mldsa44-ed25519 -m prefix -f ~/.ssh/id_mldsa44_ed25519 Foo
