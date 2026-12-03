@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"math"
 	"runtime"
 	"strings"
@@ -193,4 +194,55 @@ func TestGrindCancelMidSearch(t *testing.T) {
 	if got := attempts.Load(); got != n {
 		t.Errorf("attempts moved from %d to %d after Grind returned", n, got)
 	}
+}
+
+// FuzzPattern checks Match against a naive reference, and that a rejected
+// pattern never matches a real fingerprint.
+func FuzzPattern(f *testing.F) {
+	f.Add("Ev4K", uint8(0), false, make([]byte, 32))
+	f.Add("kau", uint8(1), true, make([]byte, 32))
+	f.Add("xB", uint8(1), false, make([]byte, 32))
+	f.Add("/+", uint8(2), true, make([]byte, 32))
+	f.Fuzz(func(t *testing.T, text string, mode uint8, fold bool, digest []byte) {
+		if text == "" || len(digest) != 32 {
+			t.Skip()
+		}
+		m := Mode(mode % 3)
+		fp := base64.RawStdEncoding.EncodeToString(digest)
+		hay, needle := fp, text
+		if fold {
+			hay, needle = asciiLower(hay), asciiLower(needle)
+		}
+		var want bool
+		switch m {
+		case Prefix:
+			want = strings.HasPrefix(hay, needle)
+		case Suffix:
+			want = strings.HasSuffix(hay, needle)
+		case Substring:
+			want = strings.Contains(hay, needle)
+		}
+
+		p, err := NewPattern(text, m, fold)
+		if err != nil {
+			if want {
+				t.Fatalf("rejected pattern %q (mode %d, fold %t) matches %s: %v", text, m, fold, fp, err)
+			}
+			return
+		}
+		if got := p.Match([]byte(fp)); got != want {
+			t.Fatalf("NewPattern(%q, %d, %t).Match(%s) = %t, want %t", text, m, fold, fp, got, want)
+		}
+		if e := p.ExpectedAttempts(); !(e >= 1) || math.IsInf(e, 0) {
+			t.Fatalf("ExpectedAttempts = %g for accepted pattern %q", e, text)
+		}
+	})
+}
+
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		b[i] = toLower(c)
+	}
+	return string(b)
 }
