@@ -115,8 +115,8 @@ func generate(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	if err := fset.Parse(args); err != nil {
 		return usageError{err}
 	}
-	if fset.NArg() != 1 {
-		return usageError{fmt.Errorf("want exactly one pattern after the flags, got %d args", fset.NArg())}
+	if fset.NArg() == 0 {
+		return usageError{fmt.Errorf("want at least one pattern after the flags")}
 	}
 	if jobs < 1 {
 		return usageError{fmt.Errorf("--jobs %d: want at least 1", jobs)}
@@ -130,7 +130,7 @@ func generate(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	if err != nil {
 		return usageError{err}
 	}
-	pattern, err := vanity.NewPattern(fset.Arg(0), m, fold)
+	pattern, err := vanity.NewPattern(fset.Args(), m, fold)
 	if err != nil {
 		return usageError{err}
 	}

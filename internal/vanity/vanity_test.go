@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"math"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -39,7 +40,7 @@ func TestMatch(t *testing.T) {
 		{fp, Prefix, false, true},
 	}
 	for _, tt := range tests {
-		p, err := NewPattern(tt.text, tt.mode, tt.fold)
+		p, err := NewPattern([]string{tt.text}, tt.mode, tt.fold)
 		if err != nil {
 			t.Fatalf("NewPattern(%q): %v", tt.text, err)
 		}
@@ -65,7 +66,7 @@ func TestNewPatternRejects(t *testing.T) {
 		{strings.Repeat("A", 42) + "B", Prefix, false, "can never match"},
 	}
 	for _, tt := range tests {
-		_, err := NewPattern(tt.text, tt.mode, tt.fold)
+		_, err := NewPattern([]string{tt.text}, tt.mode, tt.fold)
 		if err == nil || !strings.Contains(err.Error(), tt.why) {
 			t.Errorf("NewPattern(%q, %d, %t) error = %v, want containing %q", tt.text, tt.mode, tt.fold, err, tt.why)
 		}
@@ -74,12 +75,60 @@ func TestNewPatternRejects(t *testing.T) {
 
 func TestNewPatternLastChar(t *testing.T) {
 	// "a" (index 26) can't end a fingerprint but "A" (index 0) can.
-	if _, err := NewPattern("xa", Suffix, true); err != nil {
+	if _, err := NewPattern([]string{"xa"}, Suffix, true); err != nil {
 		t.Errorf("fold suffix %q: %v", "xa", err)
 	}
 	// substring still has 41 positions that avoid the last char
-	if _, err := NewPattern("xB", Substring, false); err != nil {
+	if _, err := NewPattern([]string{"xB"}, Substring, false); err != nil {
 		t.Errorf("substring %q: %v", "xB", err)
+	}
+}
+
+func TestMatchSeveral(t *testing.T) {
+	tests := []struct {
+		texts []string
+		fold  bool
+		want  bool
+	}{
+		{[]string{"Ev4K", "KaU"}, false, true},
+		{[]string{"KaU", "Ev4K"}, false, true},
+		{[]string{"ev4k", "kau"}, true, true},
+		{[]string{"Ev", "4K"}, false, true},
+		{[]string{"Ev4", "4Ky"}, false, false}, // overlap on the 4
+		{[]string{"Ev4K", "Ev4K"}, false, false},
+		{[]string{"m", "m", "m"}, false, true},
+		{[]string{"m", "m", "m", "m"}, false, false},
+		{[]string{"Ev4K", "nope"}, false, false},
+	}
+	for _, tt := range tests {
+		p, err := NewPattern(tt.texts, Substring, tt.fold)
+		if err != nil {
+			t.Fatalf("NewPattern(%q): %v", tt.texts, err)
+		}
+		if got := p.Match([]byte(fp)); got != tt.want {
+			t.Errorf("NewPattern(%q, %t).Match = %t, want %t", tt.texts, tt.fold, got, tt.want)
+		}
+	}
+}
+
+func TestNewPatternRejectsSeveral(t *testing.T) {
+	tests := []struct {
+		texts []string
+		mode  Mode
+		why   string
+	}{
+		{nil, Substring, "no pattern"},
+		{[]string{"a", ""}, Substring, "empty"},
+		{[]string{"a", "b"}, Prefix, "only substring mode"},
+		{[]string{"a", "b"}, Suffix, "only substring mode"},
+		{[]string{strings.Repeat("A", 40), "abcd"}, Substring, "total 44 chars"},
+		{[]string{strings.Repeat("B", 41), "xB"}, Substring, "can never match"},
+	}
+	for _, tt := range tests {
+		_, err := NewPattern(tt.texts, tt.mode, false)
+		if err == nil || !strings.Contains(err.Error(), tt.why) {
+			t.Errorf("NewPattern(%q, %d) error = %v, want containing %q", tt.texts, tt.mode, err, tt.why)
+		}
 	}
 }
 
@@ -99,12 +148,59 @@ func TestExpectedAttempts(t *testing.T) {
 		{"A", Substring, true, 1 / (1 - math.Pow(1-2.0/64, 42)*(1-1.0/16))},
 	}
 	for _, tt := range tests {
-		p, err := NewPattern(tt.text, tt.mode, tt.fold)
+		p, err := NewPattern([]string{tt.text}, tt.mode, tt.fold)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if got := p.ExpectedAttempts(); math.Abs(got-tt.want) > 1e-9*tt.want {
 			t.Errorf("NewPattern(%q, %d, %t).ExpectedAttempts = %g, want %g", tt.text, tt.mode, tt.fold, got, tt.want)
+		}
+	}
+}
+
+// TestExpectedAttemptsSeveral checks the placement counts against a walk
+// over every placement.
+func TestExpectedAttemptsSeveral(t *testing.T) {
+	tests := []struct {
+		texts []string
+		fold  bool
+	}{
+		{[]string{"foo", "foo"}, false},
+		{[]string{"ab", "c", "ab"}, false},
+		{[]string{"xa", "A", "b1"}, true},
+		{[]string{"AB", "AB", "AB", "AB"}, false},
+		{[]string{strings.Repeat("A", 40), "BCA"}, false},
+		{[]string{strings.Repeat("A", 40), "BC"}, false},
+	}
+	for _, tt := range tests {
+		p, err := NewPattern(tt.texts, Substring, tt.fold)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var logMiss float64
+		var walk func(i, start int, used uint64, prob float64)
+		walk = func(i, start int, used uint64, prob float64) {
+			if i == len(p.texts) {
+				logMiss += math.Log1p(-prob)
+				return
+			}
+			text := p.texts[i]
+			for pos := start; pos+len(text) <= FingerprintLen; pos++ {
+				mask := (uint64(1)<<len(text) - 1) << pos
+				if used&mask != 0 {
+					continue
+				}
+				next := 0
+				if i+1 < len(p.texts) && string(p.texts[i+1]) == string(text) {
+					next = pos + 1
+				}
+				walk(i+1, next, used|mask, prob*p.prob(text, pos+len(text) == FingerprintLen))
+			}
+		}
+		walk(0, 0, 0, 1)
+		want := 1 / -math.Expm1(logMiss)
+		if got := p.ExpectedAttempts(); math.Abs(got-want) > 1e-9*want {
+			t.Errorf("NewPattern(%q, %t).ExpectedAttempts = %g, want %g", tt.texts, tt.fold, got, want)
 		}
 	}
 }
@@ -116,7 +212,7 @@ func TestGrind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := NewPattern("ab", Prefix, true)
+	p, err := NewPattern([]string{"ab"}, Prefix, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +233,7 @@ func TestGrind(t *testing.T) {
 
 func TestGrindCancel(t *testing.T) {
 	mldsaPK := make([]byte, 1312)
-	p, err := NewPattern(strings.Repeat("A", 20), Prefix, false)
+	p, err := NewPattern([]string{strings.Repeat("A", 20)}, Prefix, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +246,7 @@ func TestGrindCancel(t *testing.T) {
 }
 
 func BenchmarkSearch(b *testing.B) {
-	p, err := NewPattern(strings.Repeat("A", 20), Prefix, false)
+	p, err := NewPattern([]string{strings.Repeat("A", 20)}, Prefix, false)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -171,7 +267,7 @@ func BenchmarkSearch(b *testing.B) {
 }
 
 func TestGrindCancelMidSearch(t *testing.T) {
-	p, err := NewPattern(strings.Repeat("A", 20), Prefix, false)
+	p, err := NewPattern([]string{strings.Repeat("A", 20)}, Prefix, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,46 +293,82 @@ func TestGrindCancelMidSearch(t *testing.T) {
 }
 
 // FuzzPattern checks Match against a naive reference, and that a rejected
-// pattern never matches a real fingerprint.
+// pattern never matches a real fingerprint. Spaces in text separate
+// several patterns.
 func FuzzPattern(f *testing.F) {
 	f.Add("Ev4K", uint8(0), false, make([]byte, 32))
 	f.Add("kau", uint8(1), true, make([]byte, 32))
 	f.Add("xB", uint8(1), false, make([]byte, 32))
 	f.Add("/+", uint8(2), true, make([]byte, 32))
+	f.Add("AA A", uint8(2), false, make([]byte, 32))
 	f.Fuzz(func(t *testing.T, text string, mode uint8, fold bool, digest []byte) {
-		if text == "" || len(digest) != 32 {
+		texts := strings.Split(text, " ")
+		if slices.Contains(texts, "") || len(digest) != 32 {
 			t.Skip()
 		}
 		m := Mode(mode % 3)
 		fp := base64.RawStdEncoding.EncodeToString(digest)
-		hay, needle := fp, text
+		hay := fp
+		needles := slices.Clone(texts)
 		if fold {
-			hay, needle = asciiLower(hay), asciiLower(needle)
+			hay = asciiLower(hay)
+			for i := range needles {
+				needles[i] = asciiLower(needles[i])
+			}
 		}
 		var want bool
-		switch m {
-		case Prefix:
-			want = strings.HasPrefix(hay, needle)
-		case Suffix:
-			want = strings.HasSuffix(hay, needle)
-		case Substring:
-			want = strings.Contains(hay, needle)
+		switch {
+		case len(texts) > 1 && m != Substring:
+			if _, err := NewPattern(texts, m, fold); err == nil {
+				t.Fatalf("mode %d accepted several patterns %q", m, texts)
+			}
+			return
+		case m == Prefix:
+			want = strings.HasPrefix(hay, needles[0])
+		case m == Suffix:
+			want = strings.HasSuffix(hay, needles[0])
+		default:
+			want = fits(hay, needles, make([]bool, len(hay)))
 		}
 
-		p, err := NewPattern(text, m, fold)
+		p, err := NewPattern(texts, m, fold)
 		if err != nil {
 			if want {
-				t.Fatalf("rejected pattern %q (mode %d, fold %t) matches %s: %v", text, m, fold, fp, err)
+				t.Fatalf("rejected pattern %q (mode %d, fold %t) matches %s: %v", texts, m, fold, fp, err)
 			}
 			return
 		}
 		if got := p.Match([]byte(fp)); got != want {
-			t.Fatalf("NewPattern(%q, %d, %t).Match(%s) = %t, want %t", text, m, fold, fp, got, want)
+			t.Fatalf("NewPattern(%q, %d, %t).Match(%s) = %t, want %t", texts, m, fold, fp, got, want)
 		}
 		if e := p.ExpectedAttempts(); !(e >= 1) || math.IsInf(e, 0) {
-			t.Fatalf("ExpectedAttempts = %g for accepted pattern %q", e, text)
+			t.Fatalf("ExpectedAttempts = %g for accepted pattern %q", e, texts)
 		}
 	})
+}
+
+// fits tries every offset of every needle in hay, skipping covered chars.
+func fits(hay string, needles []string, covered []bool) bool {
+	if len(needles) == 0 {
+		return true
+	}
+	n := needles[0]
+	for pos := 0; pos+len(n) <= len(hay); pos++ {
+		if hay[pos:pos+len(n)] != n || slices.Contains(covered[pos:pos+len(n)], true) {
+			continue
+		}
+		for i := range len(n) {
+			covered[pos+i] = true
+		}
+		ok := fits(hay, needles[1:], covered)
+		for i := range len(n) {
+			covered[pos+i] = false
+		}
+		if ok {
+			return true
+		}
+	}
+	return false
 }
 
 func asciiLower(s string) string {

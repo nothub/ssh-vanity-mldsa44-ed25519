@@ -37,6 +37,28 @@ func TestAcceptsUTF8Comment(t *testing.T) {
 	}
 }
 
+func TestSeveralPatterns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "key")
+	code, stdout, stderr := runIn(t, "-i", "-f", path, "a", "b")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	fp := strings.ToLower(strings.Fields(stdout)[1])
+	if !strings.Contains(fp, "a") || !strings.Contains(fp, "b") {
+		t.Errorf("fingerprint %s lacks a or b", fp)
+	}
+}
+
+func TestSeveralPatternsNeedSubstringMode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "key")
+	if code, _, stderr := runIn(t, "-m", "prefix", "-f", path, "a", "b"); code != 2 {
+		t.Errorf("exit %d, want 2 (stderr: %s)", code, stderr)
+	}
+	if _, err := os.Lstat(path); err == nil {
+		t.Error("key file was written")
+	}
+}
+
 func TestKeyPermissions(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "key")
 	if code, _, stderr := runIn(t, "-f", path, "A"); code != 0 {

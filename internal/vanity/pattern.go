@@ -4,8 +4,10 @@ package vanity
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -47,60 +49,147 @@ func lastCharOK(c byte) bool {
 
 // Pattern matches fingerprints, without the "SHA256:" prefix.
 type Pattern struct {
-	text      []byte
-	mode      Mode
-	fold      bool
-	positions []int // start offsets the pattern can occupy
+	texts   [][]byte // equal texts sit next to each other
+	mode    Mode
+	fold    bool
+	classes []class
 }
 
-// NewPattern validates text against the base64 alphabet and the fingerprint
-// length. fold makes letters match case-insensitively.
-func NewPattern(text string, mode Mode, fold bool) (*Pattern, error) {
-	if text == "" {
-		return nil, fmt.Errorf("empty pattern")
-	}
-	if len(text) > FingerprintLen {
-		return nil, fmt.Errorf("pattern %q is %d chars, a fingerprint has %d", text, len(text), FingerprintLen)
-	}
-	for i := 0; i < len(text); i++ {
-		if strings.IndexByte(alphabet, text[i]) < 0 {
-			return nil, fmt.Errorf("pattern %q: %q is not a base64 char (A-Z a-z 0-9 + /)", text, text[i])
-		}
-	}
-	p := &Pattern{text: []byte(text), mode: mode, fold: fold}
-	if fold {
-		p.text = bytes.ToLower(p.text)
-	}
+// class groups the placements of the texts in a fingerprint that share one
+// match probability.
+type class struct {
+	count, prob float64
+}
 
-	var candidates []int
+// NewPattern validates texts against the base64 alphabet and the fingerprint
+// length. Only substring mode takes several texts, which must then all
+// appear, in any order and without overlapping. fold makes letters match
+// case-insensitively.
+func NewPattern(texts []string, mode Mode, fold bool) (*Pattern, error) {
+	if len(texts) == 0 {
+		return nil, fmt.Errorf("no pattern")
+	}
+	if len(texts) > 1 && mode != Substring {
+		return nil, fmt.Errorf("only substring mode takes several patterns, got %d", len(texts))
+	}
+	p := &Pattern{mode: mode, fold: fold}
+	total := 0
+	for _, text := range texts {
+		if text == "" {
+			return nil, fmt.Errorf("empty pattern")
+		}
+		if len(text) > FingerprintLen {
+			return nil, fmt.Errorf("pattern %q is %d chars, a fingerprint has %d", text, len(text), FingerprintLen)
+		}
+		for i := 0; i < len(text); i++ {
+			if strings.IndexByte(alphabet, text[i]) < 0 {
+				return nil, fmt.Errorf("pattern %q: %q is not a base64 char (A-Z a-z 0-9 + /)", text, text[i])
+			}
+		}
+		t := []byte(text)
+		if fold {
+			t = bytes.ToLower(t)
+		}
+		p.texts = append(p.texts, t)
+		total += len(text)
+	}
+	if total > FingerprintLen {
+		return nil, fmt.Errorf("%s total %d chars, a fingerprint has %d", quote(texts), total, FingerprintLen)
+	}
+	// Longest first, so Match rejects on the rarest text.
+	slices.SortFunc(p.texts, func(a, b []byte) int {
+		if c := cmp.Compare(len(b), len(a)); c != 0 {
+			return c
+		}
+		return bytes.Compare(a, b)
+	})
+
 	switch mode {
 	case Prefix:
-		candidates = []int{0}
+		p.addClass(1, p.prob(p.texts[0], len(p.texts[0]) == FingerprintLen))
 	case Suffix:
-		candidates = []int{FingerprintLen - len(text)}
+		p.addClass(1, p.prob(p.texts[0], true))
 	case Substring:
-		for i := 0; i+len(text) <= FingerprintLen; i++ {
-			candidates = append(candidates, i)
-		}
+		p.substringClasses(FingerprintLen - total)
 	}
-	for _, pos := range candidates {
-		if pos+len(text) < FingerprintLen || p.lastOK(text[len(text)-1]) {
-			p.positions = append(p.positions, pos)
-		}
-	}
-	if len(p.positions) == 0 {
-		return nil, fmt.Errorf("pattern %q can never match: the last fingerprint char is one of %s", text, lastChars())
+	if len(p.classes) == 0 {
+		return nil, fmt.Errorf("%s can never match: the last fingerprint char is one of %s", quote(texts), lastChars())
 	}
 	return p, nil
 }
 
-func (p *Pattern) lastOK(c byte) bool {
-	for _, v := range p.variants(c) {
-		if lastCharOK(v) {
-			return true
+// substringClasses splits the placements into those that leave the last
+// fingerprint char free and, per distinct text, those where that text ends
+// on it. free is the number of chars no text covers.
+func (p *Pattern) substringClasses(free int) {
+	var texts [][]byte
+	var counts []int
+	inner := 1.0 // match probability of a placement that leaves the last char free
+	for _, t := range p.texts {
+		if len(texts) > 0 && bytes.Equal(texts[len(texts)-1], t) {
+			counts[len(counts)-1]++
+		} else {
+			texts = append(texts, t)
+			counts = append(counts, 1)
+		}
+		inner *= p.prob(t, false)
+	}
+	if free > 0 {
+		p.addClass(arrangements(free-1, counts), inner)
+	}
+	for i, t := range texts {
+		counts[i]--
+		p.addClass(arrangements(free, counts), inner/p.prob(t, false)*p.prob(t, true))
+		counts[i]++
+	}
+}
+
+// arrangements counts the orders of free uncovered chars and the texts,
+// where counts holds how often each distinct text occurs and equal texts
+// are interchangeable: (free+n)! / (free! * counts[0]! * counts[1]! ...).
+func arrangements(free int, counts []int) float64 {
+	a, n := 1.0, free
+	for _, c := range counts {
+		for i := 1; i <= c; i++ {
+			n++
+			a = a * float64(n) / float64(i)
 		}
 	}
-	return false
+	return a
+}
+
+func (p *Pattern) addClass(count, prob float64) {
+	if prob > 0 {
+		p.classes = append(p.classes, class{count, prob})
+	}
+}
+
+// prob returns the chance that text matches at one position, which only
+// depends on whether the text ends on the last fingerprint char.
+func (p *Pattern) prob(text []byte, atEnd bool) float64 {
+	prob := 1.0
+	for i, c := range text {
+		last := atEnd && i == len(text)-1
+		var choices float64
+		for _, v := range p.variants(c) {
+			if !last || lastCharOK(v) {
+				choices++
+			}
+		}
+		if last {
+			prob *= choices / 16
+		} else {
+			prob *= choices / 64
+		}
+	}
+	return prob
+}
+
+func quote(texts []string) string {
+	if len(texts) == 1 {
+		return fmt.Sprintf("pattern %q", texts[0])
+	}
+	return fmt.Sprintf("patterns %q", texts)
 }
 
 // variants returns the fingerprint chars that c matches.
@@ -130,36 +219,49 @@ func (p *Pattern) Match(fp []byte) bool {
 	}
 	switch p.mode {
 	case Prefix:
-		return bytes.HasPrefix(fp, p.text)
+		return bytes.HasPrefix(fp, p.texts[0])
 	case Suffix:
-		return bytes.HasSuffix(fp, p.text)
-	default:
-		return bytes.Contains(fp, p.text)
+		return bytes.HasSuffix(fp, p.texts[0])
 	}
+	for _, t := range p.texts {
+		if !bytes.Contains(fp, t) {
+			return false
+		}
+	}
+	return len(p.texts) == 1 || p.place(fp, 0, 0, 0)
+}
+
+// place reports whether texts[i:] fit into fp, from offset start on, without
+// covering the chars set in used. A text equal to the previous one only
+// tries offsets after it, since swapping the two changes nothing.
+func (p *Pattern) place(fp []byte, i, start int, used uint64) bool {
+	if i == len(p.texts) {
+		return true
+	}
+	t := p.texts[i]
+	for pos := start; pos+len(t) <= len(fp); pos++ {
+		mask := (uint64(1)<<len(t) - 1) << pos
+		if used&mask != 0 || !bytes.Equal(fp[pos:pos+len(t)], t) {
+			continue
+		}
+		next := 0
+		if i+1 < len(p.texts) && bytes.Equal(p.texts[i+1], t) {
+			next = pos + len(t)
+		}
+		if p.place(fp, i+1, next, used|mask) {
+			return true
+		}
+	}
+	return false
 }
 
 // ExpectedAttempts estimates the mean number of keys to try. It treats the
-// positions as independent, which is close when matches are rare and never
+// placements as independent, which is close when matches are rare and never
 // gives a match probability above 1.
 func (p *Pattern) ExpectedAttempts() float64 {
-	var logMiss float64 // log P(no position matches)
-	for _, pos := range p.positions {
-		prob := 1.0
-		for i, c := range p.text {
-			last := pos+i == FingerprintLen-1
-			var choices float64
-			for _, v := range p.variants(c) {
-				if !last || lastCharOK(v) {
-					choices++
-				}
-			}
-			if last {
-				prob *= choices / 16
-			} else {
-				prob *= choices / 64
-			}
-		}
-		logMiss += math.Log1p(-prob)
+	var logMiss float64 // log P(no placement matches)
+	for _, c := range p.classes {
+		logMiss += c.count * math.Log1p(-c.prob)
 	}
 	// log1p/expm1 keep precision when probabilities are tiny
 	return 1 / -math.Expm1(logMiss)
