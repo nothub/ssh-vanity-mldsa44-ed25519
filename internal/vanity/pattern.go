@@ -47,12 +47,17 @@ func lastCharOK(c byte) bool {
 	return strings.IndexByte(alphabet, c)%4 == 0
 }
 
+// specials are the base64 chars that noSpecial excludes. Neither can be
+// the last fingerprint char, see lastCharOK.
+const specials = "+/"
+
 // Pattern matches fingerprints, without the "SHA256:" prefix.
 type Pattern struct {
-	texts   [][]byte // equal texts sit next to each other
-	mode    Mode
-	fold    bool
-	classes []class
+	texts     [][]byte // equal texts sit next to each other
+	mode      Mode
+	fold      bool
+	noSpecial bool
+	classes   []class
 }
 
 // class groups the placements of the texts in a fingerprint that share one
@@ -64,15 +69,15 @@ type class struct {
 // NewPattern validates texts against the base64 alphabet and the fingerprint
 // length. Only substring mode takes several texts, which must then all
 // appear, in any order and without overlapping. fold makes letters match
-// case-insensitively.
-func NewPattern(texts []string, mode Mode, fold bool) (*Pattern, error) {
+// case-insensitively. noSpecial rejects fingerprints that contain + or /.
+func NewPattern(texts []string, mode Mode, fold, noSpecial bool) (*Pattern, error) {
 	if len(texts) == 0 {
 		return nil, fmt.Errorf("no pattern")
 	}
 	if len(texts) > 1 && mode != Substring {
 		return nil, fmt.Errorf("only substring mode takes several patterns, got %d", len(texts))
 	}
-	p := &Pattern{mode: mode, fold: fold}
+	p := &Pattern{mode: mode, fold: fold, noSpecial: noSpecial}
 	total := 0
 	for _, text := range texts {
 		if text == "" {
@@ -85,6 +90,9 @@ func NewPattern(texts []string, mode Mode, fold bool) (*Pattern, error) {
 			if strings.IndexByte(alphabet, text[i]) < 0 {
 				return nil, fmt.Errorf("pattern %q: %q is not a base64 char (A-Z a-z 0-9 + /)", text, text[i])
 			}
+		}
+		if noSpecial && strings.ContainsAny(text, specials) {
+			return nil, fmt.Errorf("pattern %q can never match: it contains + or / and those are excluded", text)
 		}
 		t := []byte(text)
 		if fold {
@@ -165,8 +173,14 @@ func (p *Pattern) addClass(count, prob float64) {
 }
 
 // prob returns the chance that text matches at one position, which only
-// depends on whether the text ends on the last fingerprint char.
+// depends on whether the text ends on the last fingerprint char. With
+// noSpecial it is conditioned on the fingerprint holding no + or /, so the
+// chars before the last one take 62 values instead of 64.
 func (p *Pattern) prob(text []byte, atEnd bool) float64 {
+	inner := 64.0
+	if p.noSpecial {
+		inner -= float64(len(specials))
+	}
 	prob := 1.0
 	for i, c := range text {
 		last := atEnd && i == len(text)-1
@@ -179,7 +193,7 @@ func (p *Pattern) prob(text []byte, atEnd bool) float64 {
 		if last {
 			prob *= choices / 16
 		} else {
-			prob *= choices / 64
+			prob *= choices / inner
 		}
 	}
 	return prob
@@ -210,6 +224,11 @@ func lastChars() string {
 
 // Match reports whether the unpadded base64 fingerprint fp matches.
 func (p *Pattern) Match(fp []byte) bool {
+	// The texts reject almost every fp, so they run first.
+	return p.matchTexts(fp) && !(p.noSpecial && bytes.ContainsAny(fp, specials))
+}
+
+func (p *Pattern) matchTexts(fp []byte) bool {
 	var buf [FingerprintLen]byte
 	if p.fold {
 		for i, c := range fp {
@@ -264,7 +283,11 @@ func (p *Pattern) ExpectedAttempts() float64 {
 		logMiss += c.count * math.Log1p(-c.prob)
 	}
 	// log1p/expm1 keep precision when probabilities are tiny
-	return 1 / -math.Expm1(logMiss)
+	hit := -math.Expm1(logMiss)
+	if p.noSpecial {
+		hit *= math.Pow(1-float64(len(specials))/64, FingerprintLen-1)
+	}
+	return 1 / hit
 }
 
 func isLetter(c byte) bool { return toLower(c) != toUpper(c) }

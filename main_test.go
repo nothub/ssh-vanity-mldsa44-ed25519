@@ -49,6 +49,24 @@ func TestSeveralPatterns(t *testing.T) {
 	}
 }
 
+func TestNoSpecial(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "key")
+	code, stdout, stderr := runIn(t, "--no-special", "-f", path, "A")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	if fp := strings.Fields(stdout)[1]; strings.ContainsAny(fp, "+/") {
+		t.Errorf("fingerprint %s contains + or /", fp)
+	}
+}
+
+func TestNoSpecialRejectsSpecialPattern(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "key")
+	if code, _, stderr := runIn(t, "--no-special", "-f", path, "a+"); code != 2 {
+		t.Errorf("exit %d, want 2 (stderr: %s)", code, stderr)
+	}
+}
+
 func TestSeveralPatternsNeedSubstringMode(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "key")
 	if code, _, stderr := runIn(t, "-m", "prefix", "-f", path, "a", "b"); code != 2 {

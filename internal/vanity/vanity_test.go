@@ -40,7 +40,7 @@ func TestMatch(t *testing.T) {
 		{fp, Prefix, false, true},
 	}
 	for _, tt := range tests {
-		p, err := NewPattern([]string{tt.text}, tt.mode, tt.fold)
+		p, err := NewPattern([]string{tt.text}, tt.mode, tt.fold, false)
 		if err != nil {
 			t.Fatalf("NewPattern(%q): %v", tt.text, err)
 		}
@@ -66,20 +66,39 @@ func TestNewPatternRejects(t *testing.T) {
 		{strings.Repeat("A", 42) + "B", Prefix, false, "can never match"},
 	}
 	for _, tt := range tests {
-		_, err := NewPattern([]string{tt.text}, tt.mode, tt.fold)
+		_, err := NewPattern([]string{tt.text}, tt.mode, tt.fold, false)
 		if err == nil || !strings.Contains(err.Error(), tt.why) {
 			t.Errorf("NewPattern(%q, %d, %t) error = %v, want containing %q", tt.text, tt.mode, tt.fold, err, tt.why)
 		}
 	}
 }
 
+func TestNoSpecial(t *testing.T) {
+	p, err := NewPattern([]string{"Ev4K"}, Prefix, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Match([]byte(fp)) {
+		t.Errorf("matched %s, which contains /", fp)
+	}
+	plain := strings.Replace(fp, "/", "x", 1)
+	if !p.Match([]byte(plain)) {
+		t.Errorf("did not match %s", plain)
+	}
+	for _, text := range []string{"a+b", "/"} {
+		if _, err := NewPattern([]string{text}, Substring, false, true); err == nil || !strings.Contains(err.Error(), "can never match") {
+			t.Errorf("NewPattern(%q) with noSpecial error = %v, want containing %q", text, err, "can never match")
+		}
+	}
+}
+
 func TestNewPatternLastChar(t *testing.T) {
 	// "a" (index 26) can't end a fingerprint but "A" (index 0) can.
-	if _, err := NewPattern([]string{"xa"}, Suffix, true); err != nil {
+	if _, err := NewPattern([]string{"xa"}, Suffix, true, false); err != nil {
 		t.Errorf("fold suffix %q: %v", "xa", err)
 	}
 	// substring still has 41 positions that avoid the last char
-	if _, err := NewPattern([]string{"xB"}, Substring, false); err != nil {
+	if _, err := NewPattern([]string{"xB"}, Substring, false, false); err != nil {
 		t.Errorf("substring %q: %v", "xB", err)
 	}
 }
@@ -101,7 +120,7 @@ func TestMatchSeveral(t *testing.T) {
 		{[]string{"Ev4K", "nope"}, false, false},
 	}
 	for _, tt := range tests {
-		p, err := NewPattern(tt.texts, Substring, tt.fold)
+		p, err := NewPattern(tt.texts, Substring, tt.fold, false)
 		if err != nil {
 			t.Fatalf("NewPattern(%q): %v", tt.texts, err)
 		}
@@ -125,7 +144,7 @@ func TestNewPatternRejectsSeveral(t *testing.T) {
 		{[]string{strings.Repeat("B", 41), "xB"}, Substring, "can never match"},
 	}
 	for _, tt := range tests {
-		_, err := NewPattern(tt.texts, tt.mode, false)
+		_, err := NewPattern(tt.texts, tt.mode, false, false)
 		if err == nil || !strings.Contains(err.Error(), tt.why) {
 			t.Errorf("NewPattern(%q, %d) error = %v, want containing %q", tt.texts, tt.mode, err, tt.why)
 		}
@@ -133,27 +152,34 @@ func TestNewPatternRejectsSeveral(t *testing.T) {
 }
 
 func TestExpectedAttempts(t *testing.T) {
+	// chance that the 42 chars before the last one hold no + or /
+	plain := math.Pow(62.0/64, 42)
 	tests := []struct {
-		text string
-		mode Mode
-		fold bool
-		want float64
+		text      string
+		mode      Mode
+		fold      bool
+		noSpecial bool
+		want      float64
 	}{
-		{"abc", Prefix, false, 64 * 64 * 64},
-		{"abc", Prefix, true, 32 * 32 * 32},
-		{"a1", Prefix, true, 32 * 64},
-		{"xA", Suffix, false, 64 * 16},
-		{"xa", Suffix, true, 32 * 16},
-		{"ab", Substring, false, 1 / -math.Expm1(41*math.Log1p(-1.0/(64*64)))},
-		{"A", Substring, true, 1 / (1 - math.Pow(1-2.0/64, 42)*(1-1.0/16))},
+		{"abc", Prefix, false, false, 64 * 64 * 64},
+		{"abc", Prefix, true, false, 32 * 32 * 32},
+		{"a1", Prefix, true, false, 32 * 64},
+		{"xA", Suffix, false, false, 64 * 16},
+		{"xa", Suffix, true, false, 32 * 16},
+		{"ab", Substring, false, false, 1 / -math.Expm1(41*math.Log1p(-1.0/(64*64)))},
+		{"A", Substring, true, false, 1 / (1 - math.Pow(1-2.0/64, 42)*(1-1.0/16))},
+		{"abc", Prefix, false, true, 62 * 62 * 62 / plain},
+		{"abc", Prefix, true, true, 31 * 31 * 31 / plain},
+		{"xA", Suffix, false, true, 62 * 16 / plain},
+		{"ab", Substring, false, true, 1 / -math.Expm1(41*math.Log1p(-1.0/(62*62))) / plain},
 	}
 	for _, tt := range tests {
-		p, err := NewPattern([]string{tt.text}, tt.mode, tt.fold)
+		p, err := NewPattern([]string{tt.text}, tt.mode, tt.fold, tt.noSpecial)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if got := p.ExpectedAttempts(); math.Abs(got-tt.want) > 1e-9*tt.want {
-			t.Errorf("NewPattern(%q, %d, %t).ExpectedAttempts = %g, want %g", tt.text, tt.mode, tt.fold, got, tt.want)
+			t.Errorf("NewPattern(%q, %d, %t, %t).ExpectedAttempts = %g, want %g", tt.text, tt.mode, tt.fold, tt.noSpecial, got, tt.want)
 		}
 	}
 }
@@ -173,7 +199,7 @@ func TestExpectedAttemptsSeveral(t *testing.T) {
 		{[]string{strings.Repeat("A", 40), "BC"}, false},
 	}
 	for _, tt := range tests {
-		p, err := NewPattern(tt.texts, Substring, tt.fold)
+		p, err := NewPattern(tt.texts, Substring, tt.fold, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -212,7 +238,7 @@ func TestGrind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := NewPattern([]string{"ab"}, Prefix, true)
+	p, err := NewPattern([]string{"ab"}, Prefix, true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +259,7 @@ func TestGrind(t *testing.T) {
 
 func TestGrindCancel(t *testing.T) {
 	mldsaPK := make([]byte, 1312)
-	p, err := NewPattern([]string{strings.Repeat("A", 20)}, Prefix, false)
+	p, err := NewPattern([]string{strings.Repeat("A", 20)}, Prefix, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +272,7 @@ func TestGrindCancel(t *testing.T) {
 }
 
 func BenchmarkSearch(b *testing.B) {
-	p, err := NewPattern([]string{strings.Repeat("A", 20)}, Prefix, false)
+	p, err := NewPattern([]string{strings.Repeat("A", 20)}, Prefix, false, false)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -267,7 +293,7 @@ func BenchmarkSearch(b *testing.B) {
 }
 
 func TestGrindCancelMidSearch(t *testing.T) {
-	p, err := NewPattern([]string{strings.Repeat("A", 20)}, Prefix, false)
+	p, err := NewPattern([]string{strings.Repeat("A", 20)}, Prefix, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,12 +322,14 @@ func TestGrindCancelMidSearch(t *testing.T) {
 // pattern never matches a real fingerprint. Spaces in text separate
 // several patterns.
 func FuzzPattern(f *testing.F) {
-	f.Add("Ev4K", uint8(0), false, make([]byte, 32))
-	f.Add("kau", uint8(1), true, make([]byte, 32))
-	f.Add("xB", uint8(1), false, make([]byte, 32))
-	f.Add("/+", uint8(2), true, make([]byte, 32))
-	f.Add("AA A", uint8(2), false, make([]byte, 32))
-	f.Fuzz(func(t *testing.T, text string, mode uint8, fold bool, digest []byte) {
+	f.Add("Ev4K", uint8(0), false, make([]byte, 32), false)
+	f.Add("kau", uint8(1), true, make([]byte, 32), false)
+	f.Add("xB", uint8(1), false, make([]byte, 32), false)
+	f.Add("/+", uint8(2), true, make([]byte, 32), false)
+	f.Add("AA A", uint8(2), false, make([]byte, 32), false)
+	f.Add("Ev4K", uint8(0), false, make([]byte, 32), true)
+	f.Add("a+", uint8(2), false, make([]byte, 32), true)
+	f.Fuzz(func(t *testing.T, text string, mode uint8, fold bool, digest []byte, noSpecial bool) {
 		texts := strings.Split(text, " ")
 		if slices.Contains(texts, "") || len(digest) != 32 {
 			t.Skip()
@@ -319,7 +347,7 @@ func FuzzPattern(f *testing.F) {
 		var want bool
 		switch {
 		case len(texts) > 1 && m != Substring:
-			if _, err := NewPattern(texts, m, fold); err == nil {
+			if _, err := NewPattern(texts, m, fold, noSpecial); err == nil {
 				t.Fatalf("mode %d accepted several patterns %q", m, texts)
 			}
 			return
@@ -330,8 +358,11 @@ func FuzzPattern(f *testing.F) {
 		default:
 			want = fits(hay, needles, make([]bool, len(hay)))
 		}
+		if noSpecial && strings.ContainsAny(fp, "+/") {
+			want = false
+		}
 
-		p, err := NewPattern(texts, m, fold)
+		p, err := NewPattern(texts, m, fold, noSpecial)
 		if err != nil {
 			if want {
 				t.Fatalf("rejected pattern %q (mode %d, fold %t) matches %s: %v", texts, m, fold, fp, err)

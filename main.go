@@ -85,12 +85,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 func generate(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	var (
-		mode    = "substring"
-		fold    bool
-		path    = "id_mldsa44_ed25519"
-		comment = defaultComment()
-		jobs    = runtime.NumCPU()
-		verbose bool
+		mode      = "substring"
+		fold      bool
+		noSpecial bool
+		path      = "id_mldsa44_ed25519"
+		comment   = defaultComment()
+		jobs      = runtime.NumCPU()
+		verbose   bool
 	)
 	fset := flag.NewFlagSet(name, flag.ContinueOnError)
 	fset.SetOutput(io.Discard)
@@ -100,6 +101,7 @@ func generate(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	for _, n := range []string{"i", "ignore-case"} {
 		fset.BoolVar(&fold, n, fold, "")
 	}
+	fset.BoolVar(&noSpecial, "no-special", noSpecial, "")
 	for _, n := range []string{"f", "file"} {
 		fset.StringVar(&path, n, path, "")
 	}
@@ -130,7 +132,7 @@ func generate(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	if err != nil {
 		return usageError{err}
 	}
-	pattern, err := vanity.NewPattern(fset.Args(), m, fold)
+	pattern, err := vanity.NewPattern(fset.Args(), m, fold, noSpecial)
 	if err != nil {
 		return usageError{err}
 	}
